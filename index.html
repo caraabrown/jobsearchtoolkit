@@ -4501,7 +4501,22 @@ async function gistGet() {
   if (res.status === 404) throw { type: 'notfound' };
   if (!res.ok) throw { type: 'network', status: res.status };
   const data = await res.json();
-  const content = data.files?.[GIST_FILENAME]?.content;
+  const file = data.files?.[GIST_FILENAME];
+  if (!file) throw { type: 'empty' };
+
+  // GitHub truncates large Gist file content in the API response.
+  // Fetch the full file from raw_url when the API marks it truncated.
+  let content = file.content;
+  if (file.truncated) {
+    if (!file.raw_url) throw { type: 'empty' };
+    const rawRes = await fetch(file.raw_url, {
+      headers: { 'Authorization': `token ${ghToken}` }
+    });
+    if (rawRes.status === 401 || rawRes.status === 403) throw { type: 'auth' };
+    if (rawRes.status === 404) throw { type: 'notfound' };
+    if (!rawRes.ok) throw { type: 'network', status: rawRes.status };
+    content = await rawRes.text();
+  }
   if (!content) throw { type: 'empty' };
   return JSON.parse(content);
 }
