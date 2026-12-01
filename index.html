@@ -4383,7 +4383,7 @@ document.getElementById('save-gh-btn').addEventListener('click', async () => {
     ghGistId = gistInput;
     localStorage.setItem('cara_gh_gist_id', ghGistId);
     const loaded = await loadFromGist(); // sets _gistReady=true internally
-    if (!loaded) { msg.textContent = '✕ Could not read that Gist. Check the ID and token.'; msg.style.color = 'var(--red)'; return; }
+    if (!loaded) { msg.textContent = '✕ ' + (_gistReadError || 'Could not read the Gist.'); msg.style.color = 'var(--red)'; return; }
     renderJobs();
     renderDashboard();
   }
@@ -4459,8 +4459,7 @@ loadResumeLinks();
 
 const GIST_FILENAME = 'applykit_tracker.json';
 let ghToken = localStorage.getItem('cara_gh_token') || '';
-let ghGistId = 'a6d92ba7e84e3bc462000db1c4a02e92'; // hardcoded — survives any browser/cache/storage clear
-localStorage.setItem('cara_gh_gist_id', ghGistId);
+let ghGistId = localStorage.getItem('cara_gh_gist_id') || 'a6d92ba7e84e3bc462000db1c4a02e92';
 let _gistSaveTimer = null;
 let _gistReady = false; // WRITE LOCK — nothing writes to Gist until initial load is done
 let _gistLastSaved = ''; // ISO timestamp of last confirmed Gist read — used to detect remote changes
@@ -4505,20 +4504,31 @@ async function gistGet() {
   if (!file) throw { type: 'empty' };
 
   // GitHub truncates large Gist file content in the API response.
-  // Fetch the full file from raw_url when the API marks it truncated.
+  // Fetch the full content from the versioned raw URL, bypassing cached responses.
   let content = file.content;
   if (file.truncated) {
-    if (!file.raw_url) throw { type: 'empty' };
-    const rawRes = await fetch(file.raw_url, {
-      headers: { 'Authorization': `token ${ghToken}` }
-    });
-    if (rawRes.status === 401 || rawRes.status === 403) throw { type: 'auth' };
-    if (rawRes.status === 404) throw { type: 'notfound' };
-    if (!rawRes.ok) throw { type: 'network', status: rawRes.status };
+    if (!file.raw_url) throw { type: 'raw_missing' };
+    let rawRes;
+    try {
+      rawRes = await fetch(file.raw_url, {
+        headers: { 'Authorization': `Bearer ${ghToken}` },
+        cache: 'no-store'
+      });
+    } catch (fetchErr) {
+      throw { type: 'raw_network', detail: fetchErr?.message || 'Raw-file request failed' };
+    }
+    if (rawRes.status === 401 || rawRes.status === 403) throw { type: 'raw_auth', status: rawRes.status };
+    if (rawRes.status === 404) throw { type: 'raw_notfound' };
+    if (!rawRes.ok) throw { type: 'raw_http', status: rawRes.status };
     content = await rawRes.text();
+    if (!content) throw { type: 'raw_empty' };
   }
   if (!content) throw { type: 'empty' };
-  return JSON.parse(content);
+  try {
+    return JSON.parse(content);
+  } catch (parseErr) {
+    throw { type: 'parse', detail: parseErr?.message || 'Invalid JSON' };
+  }
 }
 
 async function gistPatch(payload) {
@@ -4561,8 +4571,10 @@ async function gistCreate() {
   return (await res.json()).id;
 }
 
+let _gistReadError = '';
 async function loadFromGist() {
-  if (!ghToken || !ghGistId) return false;
+  _gistReadError = '';
+  if (!ghToken || !ghGistId) { _gistReadError = 'Missing token or Gist ID.'; return false; }
   setGhSyncStatus('connecting');
   try {
     const parsed = await gistGet();
@@ -4576,6 +4588,7 @@ async function loadFromGist() {
     const sb = document.getElementById('manual-sync-btn'); if (sb) sb.style.display = 'inline-block';
     return true;
   } catch(err) {
+    _gistReadError = err?.type === 'auth' ? 'GitHub rejected the token (401/403).' : err?.type === 'notfound' ? 'Gist not found (404).' : err?.type === 'raw_auth' ? 'GitHub API succeeded, but raw-file access was denied (HTTP ' + err.status + ').' : err?.type === 'raw_notfound' ? 'Gist raw file returned 404.' : err?.type === 'raw_http' ? 'Raw file request failed (HTTP ' + err.status + ').' : err?.type === 'raw_network' ? 'Raw file request/network error: ' + err.detail : err?.type === 'raw_empty' ? 'Raw file returned empty content.' : err?.type === 'raw_missing' ? 'Gist API marked the file truncated but provided no raw URL.' : err?.type === 'parse' ? 'Raw file is not valid JSON: ' + err.detail : err?.type === 'empty' ? 'Gist does not contain the expected applykit_tracker.json file.' : 'GitHub read failed: ' + (err?.status ? 'HTTP ' + err.status : err?.message || 'unknown error');
     if (err && err.type === 'auth') {
       _gistReady = false;
       setGhSyncStatus('auth');
