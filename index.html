@@ -4508,13 +4508,13 @@ async function gistGet() {
   let content = file.content;
   if (file.truncated) {
     if (!file.raw_url) throw { type: 'raw_missing' };
-    // Try GitHub API's raw media type first (same-origin API CORS path),
-    // then the standard raw_url as fallback.
+    // GitHub's raw media-type response is served from api.github.com,
+    // avoiding cross-origin raw.githubusercontent.com CORS failures.
     let fullRes;
     try {
       fullRes = await fetch(`https://api.github.com/gists/${ghGistId}`, {
         headers: {
-          'Authorization': `Bearer ${ghToken}`,
+          'Authorization': `token ${ghToken}`,
           'Accept': 'application/vnd.github.raw+json'
         },
         cache: 'no-store'
@@ -4523,20 +4523,8 @@ async function gistGet() {
       throw { type: 'raw_network', detail: fetchErr?.message || 'GitHub API raw-media request failed' };
     }
     if (!fullRes.ok) throw { type: 'raw_http', status: fullRes.status };
-    const fullText = await fullRes.text();
-    if (!fullText) throw { type: 'raw_empty' };
-    // Depending on GitHub's response shape, it may return either the full
-    // Gist JSON envelope or the raw JSON file contents.
-    try {
-      const envelope = JSON.parse(fullText);
-      if (envelope?.files?.[GIST_FILENAME]?.content) {
-        content = envelope.files[GIST_FILENAME].content;
-      } else {
-        content = fullText;
-      }
-    } catch (_) {
-      content = fullText;
-    }
+    content = await fullRes.text();
+    if (!content) throw { type: 'raw_empty' };
   }
   if (!content) throw { type: 'empty' };
   try {
